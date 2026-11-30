@@ -57,7 +57,9 @@ class OpenAICompatibleChatModel:
             default_model = settings.OLLAMA_MODEL
         else:
             self.base_url = provider["base_url"]
-            self.api_key = configured_key
+            if self.provider_name == "openrouter":
+                self.base_url = getattr(settings, "OPENROUTER_BASE_URL", None) or provider["base_url"]
+            self.api_key = configured_key 
             default_model = provider["default_model"]
 
         self.model_name = settings.LLM_MODEL or default_model
