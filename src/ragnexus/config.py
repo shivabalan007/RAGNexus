@@ -65,6 +65,7 @@ class Settings(BaseSettings):
 
     # LLM providers
     OPENROUTER_API_KEY: SecretStr | None = None
+    OPENROUTER_BASE_URL: str | None = None
     GROQ_API_KEY: SecretStr | None = None
     TAVILY_API_KEY: SecretStr | None = None
 
