@@ -27,6 +27,9 @@ jobs:
         run: python -m compileall -q src workers ui
 
       - name: Validate compose file
+        env:
+          POSTGRES_PASSWORD: ci-dummy-password
+          DATABASE_URL: ci-dummy-value
         run: |
           touch .env
           docker compose config -q
