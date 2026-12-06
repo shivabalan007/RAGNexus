@@ -1,3 +1,4 @@
+"""Entry point to FastAPI initializes application using configuration settings, attaches middleware, registers router"""
 from fastapi import FastAPI
 
 from ragnexus.api.v1.router import api_router
@@ -13,7 +14,7 @@ app = FastAPI(
     version=settings.APP_VERSION,
     lifespan=lifespan,
     debug=settings.DEBUG,
-)
+)  # Creates FASTAPI application object
 
 app.add_middleware(RequestContextMiddleware)
 

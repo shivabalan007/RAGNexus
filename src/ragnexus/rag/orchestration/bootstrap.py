@@ -1,3 +1,4 @@
+"""RAG components are connected"""
 from ragnexus.config import get_settings
 from ragnexus.embeddings.query_embedder import get_query_embedder
 from ragnexus.infrastructure.cache.redis_cache import CachedEmbeddingFunction, build_cache

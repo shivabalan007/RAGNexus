@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import time
 import html
+import base64
 from typing import Any
 from uuid import uuid4
 
@@ -10,13 +11,72 @@ import streamlit as st
 
 from api_client import APIError, RAGNexusAPI
 
+BOT_SVG = """
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <radialGradient id="head" cx="35%" cy="25%" r="85%">
+      <stop offset="0" stop-color="#A5B4FC"/>
+      <stop offset=".55" stop-color="#6366F1"/>
+      <stop offset="1" stop-color="#3730A3"/>
+    </radialGradient>
+    <radialGradient id="ear" cx="35%" cy="30%" r="80%">
+      <stop offset="0" stop-color="#818CF8"/>
+      <stop offset="1" stop-color="#312E81"/>
+    </radialGradient>
+    <linearGradient id="visor" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1E1B4B"/>
+      <stop offset="1" stop-color="#0B0A24"/>
+    </linearGradient>
+    <radialGradient id="eye" cx="50%" cy="40%" r="60%">
+      <stop offset="0" stop-color="#ECFEFF"/>
+      <stop offset="1" stop-color="#22D3EE"/>
+    </radialGradient>
+    <radialGradient id="ball" cx="35%" cy="30%" r="70%">
+      <stop offset="0" stop-color="#FDE68A"/>
+      <stop offset="1" stop-color="#F59E0B"/>
+    </radialGradient>
+  </defs>
+
+  <!-- ground shadow -->
+  <ellipse cx="64" cy="119" rx="34" ry="6" fill="#000" opacity=".25"/>
+
+  <!-- antenna -->
+  <rect x="61" y="16" width="6" height="18" rx="3" fill="#4338CA"/>
+  <circle cx="64" cy="12" r="7" fill="url(#ball)"/>
+  <circle cx="61.5" cy="9.5" r="2" fill="#fff" opacity=".8"/>
+
+  <!-- ears -->
+  <rect x="6" y="58" width="16" height="30" rx="8" fill="url(#ear)"/>
+  <rect x="106" y="58" width="16" height="30" rx="8" fill="url(#ear)"/>
+
+  <!-- head -->
+  <rect x="18" y="30" width="92" height="82" rx="28" fill="url(#head)"/>
+  <ellipse cx="48" cy="42" rx="26" ry="7" fill="#fff" opacity=".28"
+           transform="rotate(-12 48 42)"/>
+
+  <!-- visor -->
+  <rect x="29" y="52" width="70" height="42" rx="19" fill="url(#visor)"/>
+
+  <!-- eyes -->
+  <circle cx="50" cy="71" r="8.5" fill="url(#eye)"/>
+  <circle cx="78" cy="71" r="8.5" fill="url(#eye)"/>
+  <circle cx="47.5" cy="68.5" r="2.2" fill="#fff"/>
+  <circle cx="75.5" cy="68.5" r="2.2" fill="#fff"/>
+
+  <!-- smile -->
+  <path d="M55 84 Q64 91 73 84" fill="none" stroke="#22D3EE"
+        stroke-width="3" stroke-linecap="round"/>
+</svg>
+""".strip()
+
+LOGO_SRC = "data:image/svg+xml;base64," + base64.b64encode(BOT_SVG.encode()).decode()
 
 # ---------------------------------------------------------------------
 # Page configuration and dark visual system
 # ---------------------------------------------------------------------
 st.set_page_config(
     page_title="RAGNexus | Knowledge Assistant",
-    page_icon="🧠",
+    page_icon=LOGO_SRC,
     layout="wide",
     initial_sidebar_state="collapsed",
 )
@@ -364,7 +424,9 @@ def render_auth_page() -> None:
             st.markdown(
                 """
                 <span class="rn-auth-marker"></span>
-                <div class="rn-auth-logo">🧠</div>
+                <div class="rn-auth-logo">
+                    <img src="{LOGO_SRC}" style="height:80px;" />
+                </div>
                 <div class="rn-auth-title">RAGNexus</div>
                 <div class="rn-auth-subtitle">
                     Your private knowledge assistant
@@ -444,7 +506,11 @@ except APIError as exc:
     show_api_error(exc)
 
 with st.sidebar:
-    st.markdown('<div class="rn-brand">🧠 RAGNexus</div>', unsafe_allow_html=True)
+    st.markdown(
+    f'<div class="rn-brand">'
+    f'<img src="{LOGO_SRC}" style="height:30px; vertical-align:middle; margin-right:8px;" />'
+    f'RAGNexus</div>',
+    unsafe_allow_html=True,)
     st.caption("Knowledge workspace")
     st.divider()
 

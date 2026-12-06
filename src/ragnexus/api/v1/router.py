@@ -1,3 +1,4 @@
+"""Central API Router"""
 from fastapi import APIRouter
 
 from ragnexus.api.v1.health import router as health_router

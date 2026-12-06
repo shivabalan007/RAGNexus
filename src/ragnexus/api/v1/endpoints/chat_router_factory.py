@@ -1,3 +1,4 @@
+""" Defines a Function that creates and return API router """
 from __future__ import annotations
 
 from typing import Callable
@@ -94,7 +95,7 @@ def _release_request_lock(connection, lock_key: str | None) -> None:
 def create_chat_router(*, get_current_user: Callable, orchestration: RAGOrchestrationService) -> APIRouter:
     router = APIRouter(prefix="/chat", tags=["Chat"])
 
-    @router.post("/sessions", status_code=201)
+    @router.post("/sessions", status_code=201) # /chat/sessions POST Create conversation
     def create_session(payload: CreateSessionRequest, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
         try:
             session = ConversationRepository.create_session(
@@ -112,7 +113,7 @@ def create_chat_router(*, get_current_user: Callable, orchestration: RAGOrchestr
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc))
 
-    @router.get("/sessions")
+    @router.get("/sessions") # /chat/sessions	GET	List conversations
     def list_sessions(workspace_id: UUID, search: str | None = None, limit: int = 50, offset: int = 0,
                       db: Session = Depends(get_db), current_user=Depends(get_current_user)):
         rows = ConversationRepository.list_sessions(db, user_id=current_user.id, workspace_id=workspace_id,
@@ -123,7 +124,7 @@ def create_chat_router(*, get_current_user: Callable, orchestration: RAGOrchestr
                  "updated_at": row.updated_at.isoformat() if row.updated_at else None}
                 for row in rows]
 
-    @router.patch("/sessions/{session_id}")
+    @router.patch("/sessions/{session_id}") # /chat/sessions/{session_id}	PATCH	Rename conversation
     def rename_session(session_id: UUID, payload: dict, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
         title = str(payload.get("title", "")).strip()
         if not title or len(title) > 255:
@@ -134,7 +135,7 @@ def create_chat_router(*, get_current_user: Callable, orchestration: RAGOrchestr
         except ConversationNotFound:
             raise HTTPException(status_code=404, detail="Conversation not found")
 
-    @router.delete("/sessions/{session_id}", status_code=204)
+    @router.delete("/sessions/{session_id}", status_code=204)  # /chat/sessions/{session_id}	DELETE	Delete conversation
     def delete_session(session_id: UUID, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
         try:
             ConversationRepository.delete_session(db, session_id=session_id, user_id=current_user.id)
@@ -145,7 +146,7 @@ def create_chat_router(*, get_current_user: Callable, orchestration: RAGOrchestr
             raise HTTPException(status_code=404, detail="Conversation not found")
         return None
 
-    @router.get("/sessions/{session_id}/messages")
+    @router.get("/sessions/{session_id}/messages")  # /chat/sessions/{session_id}/messages	GET	Retrieve messages
     def get_session_messages(session_id: UUID, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
         try:
             ConversationRepository.get_authorized_session(
@@ -241,14 +242,14 @@ def create_chat_router(*, get_current_user: Callable, orchestration: RAGOrchestr
         except ConversationNotFound:
             raise HTTPException(status_code=404, detail="Conversation not found")
 
-    @router.post("/messages", response_model=ChatResponseSchema)
+    @router.post("/messages", response_model=ChatResponseSchema) # /chat/messages	POST	Submit a question
     def send_message(payload: ChatRequest, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
         lock_connection = None
         lock_key = None
         try:
-            ConversationRepository.get_authorized_session(
+            ConversationRepository.get_authorized_session( 
                 db, session_id=payload.session_id, user_id=current_user.id
-            )
+            )                                                             # Verify the sesion belongs to the user
             if payload.request_id is not None:
                 lock_connection, lock_key = _acquire_request_lock(
                     db, session_id=payload.session_id, request_id=payload.request_id
