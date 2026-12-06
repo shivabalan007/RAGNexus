@@ -422,10 +422,12 @@ def render_auth_page() -> None:
     with center:
         with st.container(border=True):
             st.markdown(
-                """
+                f"""
                 <span class="rn-auth-marker"></span>
-                <div class="rn-auth-logo">
-                    <img src="{LOGO_SRC}" style="height:80px;" />
+                <div style="text-align:center; margin:0 auto 1rem auto;">
+                    <img src="{LOGO_SRC}" width="88" height="88"
+                        style="display:inline-block; background:none; border:none; box-shadow:none;
+                                filter: drop-shadow(0 10px 18px rgba(79,70,229,.35));" />
                 </div>
                 <div class="rn-auth-title">RAGNexus</div>
                 <div class="rn-auth-subtitle">
