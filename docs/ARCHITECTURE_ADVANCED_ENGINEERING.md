@@ -28,6 +28,49 @@ Do not introduce microservices, Kafka, Kubernetes, Qdrant, or another orchestrat
 
 Parent-child data is represented using each child's `chunk_metadata` (`parent_id`, `parent_content`, section and child indices). This avoids adding a separate parent table in this iteration. Citations remain attached to the retrieved child chunk IDs.
 
+Standard RAG — Actual execution order
+1. Validate query
+   
+   Rejects empty questions.
+2. Authorize conversation
+   
+   ConversationRepository.get_authorized_session()
+3. Load history
+   
+   _load_history()
+4. Classify intent
+   
+   _intent_details()
+   
+   General and memory requests can take the direct response path.
+5. Resolve document scope
+   
+   If the session uses selected documents, retrieve their IDs.
+6. Check answer cache
+   
+   _answer_cache_key() and _reuse_cached_answer()
+7. Persist user question
+   
+   _append_message()
+8. Resolve follow-up question
+   
+   self.followup_resolver.resolve()
+9. Perform retrieval
+   
+   self.retrieval_service.search()
+10. Generate answer or abstain
+    
+    Builds the prompt and calls self.chat_model.complete().
+11. Validate citations and collect diagnostics
+    
+    Captures retrieval scores, latency and model information.
+12. Persist assistant answer
+    
+    _append_message() and _store_answer()
+13. Return ChatResponse
+    
+    Contains answer, citations, metrics and other metadata.
+
 ## Agentic path
 
 The LangGraph workflow routes the request, reuses the same authorized `RetrievalService`, grades evidence, performs a bounded corrective rewrite when needed, optionally invokes read-only Tavily search when the user enabled web search, generates, and verifies the answer against document and web evidence.

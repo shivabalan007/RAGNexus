@@ -1,3 +1,6 @@
+"""Application-level coordinator for both pipelines. It manages session authorization, conversation history, intent routing, 
+caching, document scope, retrieval invocation, generation, citation handling, diagnostics and persistence. Standard RAG follows a direct sequence,
+whereas Agentic RAG delegates execution to LangGraph."""
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
@@ -390,7 +393,7 @@ class RAGOrchestrationService:
         intent: dict[str, str],
         started: float,
         request_id: UUID | None = None,
-    ) -> ChatResponse:
+    ) -> ChatResponse:                         # General/Memory
         intent_name = intent["intent"]
         cache_history = self._append_message(
             db, chat_session=chat_session, user_id=user_id, history=history,
