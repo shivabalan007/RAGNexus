@@ -108,6 +108,22 @@ class ConversationRepository:
         return list(reversed(rows))
 
     @staticmethod
+    def get_first_messages(db: Session, *, session_id: UUID, limit: int = 4) -> list[Message]:
+        """Return the oldest messages of a conversation in chronological order.
+
+        ``get_recent_messages`` only exposes a sliding window, so questions such
+        as "what did I ask first?" cannot be answered from it once a
+        conversation grows beyond the history limit.
+        """
+        rows = db.scalars(
+            select(Message)
+            .where(Message.session_id == session_id)
+            .order_by(Message.created_at.asc(), Message.id.asc())
+            .limit(limit)
+        ).all()
+        return list(rows)
+
+    @staticmethod
     def append_message(
         db: Session,
         *,

@@ -39,6 +39,7 @@ class AgentState(TypedDict, total=False):
     generation_latency_ms: float | None
     generation_attempted: bool
     citation_validation_status: str
+    document_evidence_used: bool
     verification: dict
     retrieval_sufficient: bool
     diagnostics: dict
@@ -297,9 +298,19 @@ class AgenticRAGWorkflow:
         # An explicit "search the web" request is a web-only source plan. Keep
         # document retrieval diagnostics, but do not expose private document
         # chunks to generation, citation numbering, or answer verification.
+        #
+        # The same applies when web search was needed because the local
+        # documents were judged insufficient. Those low-relevance chunks may
+        # still share a keyword with the question (e.g. "Amazon"), which made
+        # document citations appear on web-sourced answers. When web results
+        # exist and local evidence is insufficient, answer from the web only.
+        documents_sufficient = bool(state.get("retrieval_sufficient", True))
+        drop_documents = state.get("route") == "web" or (
+            bool(web_sources) and not documents_sufficient
+        )
         answer_retrieval = (
             RetrievalResult(query=state["original_query"])
-            if state.get("route") == "web"
+            if drop_documents
             else retrieval
         )
         # Retrieval grading is a routing hint, not a hard answer gate. Small
@@ -313,6 +324,7 @@ class AgenticRAGWorkflow:
                 "prompt_tokens": None, "completion_tokens": None,
                 "generation_latency_ms": None, "generation_attempted": False,
                 "citation_validation_status": "not_applicable",
+                "document_evidence_used": False,
             }
         messages = build_rag_messages(
             query=state["original_query"], retrieval=answer_retrieval,
@@ -321,8 +333,11 @@ class AgenticRAGWorkflow:
         started = perf_counter()
         generated = self.chat_model.complete(messages, temperature=0.2, max_tokens=1400)
         generation_latency_ms = (perf_counter() - started) * 1000
+        # At most three sources are surfaced; web sources take precedence over
+        # documents for the same sentence whenever web evidence was fetched.
         answer, citations = validate_citations(
-            generated.text, answer_retrieval, web_sources
+            generated.text, answer_retrieval, web_sources,
+            max_citations=3, prefer_web=bool(web_sources),
         )
         # Preserve the generated answer when provenance matching is uncertain.
         # Citation failure is diagnostic; it is not an answer-generation failure.
@@ -338,16 +353,19 @@ class AgenticRAGWorkflow:
             "completion_tokens": generated.completion_tokens,
             "generation_latency_ms": round(generation_latency_ms, 2),
             "generation_attempted": True,
+            "document_evidence_used": bool(answer_retrieval.has_documents()),
         }
 
     def _verify(self, state: AgentState) -> dict:
         if not self.settings.AGENTIC_ENABLE_ANSWER_VERIFICATION:
             return {"verification": {"status": "disabled", "verified": None}}
         retrieval = state.get("retrieval") or RetrievalResult(query=state["original_query"])
+        documents_used = state.get(
+            "document_evidence_used", state.get("route") != "web"
+        )
         verification_retrieval = (
-            RetrievalResult(query=state["original_query"])
-            if state.get("route") == "web"
-            else retrieval
+            retrieval if documents_used
+            else RetrievalResult(query=state["original_query"])
         )
         evidence = [item.context_content for item in verification_retrieval.chunks]
         evidence.extend(str(item.get("content", "")) for item in state.get("web_sources", []))

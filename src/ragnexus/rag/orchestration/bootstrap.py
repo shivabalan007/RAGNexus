@@ -10,7 +10,7 @@ from ragnexus.retrieval.service import RetrievalService
 
 
 def build_orchestration_service() -> RAGOrchestrationService:
-    """Chat Model, Redis cache, Query Embedder, Cross-Encoder"""
+    """Chat Model, Redis cache, Query Embedder, Cross-Encoder, query rewrite, retrieval-service, intent router, RAG orchestration service"""
     settings = get_settings()
     chat_model = build_chat_model(settings)
     cache = build_cache(settings)

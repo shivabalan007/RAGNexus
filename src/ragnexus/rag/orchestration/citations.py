@@ -6,6 +6,11 @@ from urllib.parse import urlsplit, urlunsplit
 
 from ragnexus.retrieval.result import RetrievalResult
 
+# Maximum number of distinct sources shown for one answer. Keeping this small
+# makes provenance readable; sources are ranked by how many answer sentences
+# they support before the limit is applied.
+DEFAULT_MAX_CITATIONS = 3
+
 _CITATION_RE = re.compile(r"\[(\d+)\]")
 _SENTENCE_RE = re.compile(r"(?<=[.!?])\s+|\n+")
 _TOKEN_RE = re.compile(r"[\w]+", re.UNICODE)
@@ -109,7 +114,9 @@ def _source_records(
     return records
 
 
-def _select_supporting_sources(claim: str, sources: list[dict]) -> list[int]:
+def _select_supporting_sources(
+    claim: str, sources: list[dict], *, prefer_web: bool = False
+) -> list[int]:
     """Select supporting chunks from one source identity, never combine unrelated docs.
 
     This is deliberately deterministic: it never calls the answer LLM a second
@@ -139,8 +146,8 @@ def _select_supporting_sources(claim: str, sources: list[dict]) -> list[int]:
             )
         groups.setdefault(identity, []).append((index, source))
 
-    viable: list[tuple[float, list[int]]] = []
-    for members in groups.values():
+    viable: list[tuple[float, list[int], str]] = []
+    for identity, members in groups.items():
         overlaps = [
             (index, source["tokens"] & claim_tokens)
             for index, source in members
@@ -173,10 +180,17 @@ def _select_supporting_sources(claim: str, sources: list[dict]) -> list[int]:
             continue
         coverage = len(covered) / max(1, len(claim_tokens))
         if coverage >= minimum_coverage:
-            viable.append((coverage, selected))
+            viable.append((coverage, selected, identity[0]))
 
     if not viable:
         return []
+    # When web evidence was actually fetched, it is the reason the answer was
+    # produced; private documents that merely share a name or keyword with the
+    # question (for example "Amazon") must not be cited in its place.
+    if prefer_web:
+        web_viable = [item for item in viable if item[2] == "web"]
+        if web_viable:
+            viable = web_viable
     # One best source identity per claim keeps citations compact and avoids
     # attaching every retrieved document that happens to share a few words.
     return max(viable, key=lambda item: item[0])[1]
@@ -186,16 +200,31 @@ def validate_citations(
     answer: str,
     retrieval: RetrievalResult,
     web_sources: list[dict] | None = None,
+    *,
+    max_citations: int | None = DEFAULT_MAX_CITATIONS,
+    prefer_web: bool | None = None,
 ) -> tuple[str, list[dict]]:
     """Rebuild citation provenance from retrieved evidence without another LLM call.
 
     Generator-provided citation numbers are treated as untrusted. Every answer
     segment is matched against the exact evidence supplied to the generation
     prompt. A failed citation match removes the citation marker, not the answer.
+
+    At most ``max_citations`` distinct sources are returned (``None`` or ``0``
+    disables the limit). Sources are ranked by the number of answer sentences
+    they support, then by first appearance, and the surviving sources are
+    renumbered ``[1]..[n]`` so inline markers always match the source list.
+    When web evidence is present, ``prefer_web`` makes web sources win over
+    document sources for the same sentence.
     """
     sources = _source_records(retrieval, web_sources)
-    grouped: OrderedDict[tuple[str, str], dict] = OrderedDict()
-    rendered: list[str] = []
+    if prefer_web is None:
+        prefer_web = bool(web_sources)
+
+    # ---- Pass 1: match each sentence to its supporting source identities ----
+    registry: OrderedDict[tuple[str, str], dict] = OrderedDict()
+    hits: dict[tuple[str, str], int] = {}
+    segments: list[tuple[str, list[tuple[str, str]]]] = []
 
     for segment in _SENTENCE_RE.split(answer or ""):
         clean_segment = _CITATION_RE.sub("", segment).strip()
@@ -203,17 +232,18 @@ def validate_citations(
         if not clean_segment:
             continue
 
-        selected_indices = _select_supporting_sources(clean_segment, sources)
-        citation_numbers: list[int] = []
+        selected_indices = _select_supporting_sources(
+            clean_segment, sources, prefer_web=bool(prefer_web)
+        )
+        segment_keys: list[tuple[str, str]] = []
 
         for source_index in selected_indices:
             source = sources[source_index]
             if source["source_type"] == "document":
                 identity = ("document", source["document_id"])
-                if identity not in grouped:
-                    grouped[identity] = {
+                if identity not in registry:
+                    registry[identity] = {
                         "source_type": "document",
-                        "source_number": len(grouped) + 1,
                         "document_id": source["document_id"],
                         "filename": source.get("filename"),
                         "chunk_id": source["chunk_id"],
@@ -221,7 +251,7 @@ def validate_citations(
                         "supporting_chunk_ids": [],
                         "supporting_chunk_indices": [],
                     }
-                citation = grouped[identity]
+                citation = registry[identity]
                 if source["chunk_id"] not in citation["supporting_chunk_ids"]:
                     citation["supporting_chunk_ids"].append(source["chunk_id"])
                 if source.get("chunk_index") not in citation["supporting_chunk_indices"]:
@@ -231,19 +261,44 @@ def validate_citations(
                     "web",
                     _normalise_source_url(source.get("url")) or source.get("title", ""),
                 )
-                if identity not in grouped:
-                    grouped[identity] = {
+                if identity not in registry:
+                    registry[identity] = {
                         "source_type": "web",
-                        "source_number": len(grouped) + 1,
                         "title": source.get("title"),
                         "url": source.get("url"),
                     }
-                citation = grouped[identity]
+            if identity not in segment_keys:
+                segment_keys.append(identity)
+                hits[identity] = hits.get(identity, 0) + 1
 
-            number = citation["source_number"]
-            if number not in citation_numbers:
-                citation_numbers.append(number)
+        segments.append((clean_segment, segment_keys))
 
+    # ---- Select the strongest sources and number them in order of appearance ----
+    appearance = {identity: position for position, identity in enumerate(registry)}
+    if max_citations and max_citations > 0:
+        ranked = sorted(registry, key=lambda key: (-hits.get(key, 0), appearance[key]))
+        kept = set(ranked[:max_citations])
+    else:
+        kept = set(registry)
+
+    numbers: dict[tuple[str, str], int] = {}
+    final_citations: list[dict] = []
+    for identity, record in registry.items():
+        if identity not in kept:
+            continue
+        numbers[identity] = len(final_citations) + 1
+        final_citations.append({**record, "source_number": numbers[identity]})
+    # Keep ``source_number`` as the first key for stable API/UI output.
+    final_citations = [
+        {"source_number": item["source_number"], **{k: v for k, v in item.items() if k != "source_number"}}
+        for item in final_citations
+    ]
+
+    # ---- Pass 2: render sentences with the final numbering ----
+    rendered: list[str] = []
+    for clean_segment, segment_keys in segments:
+        citation_numbers = [numbers[key] for key in segment_keys if key in numbers]
+        citation_numbers = sorted(set(citation_numbers))
         suffix = " ".join(f"[{number}]" for number in citation_numbers)
         if suffix:
             # Put markers before sentence punctuation: "answer [1]."
@@ -259,7 +314,7 @@ def validate_citations(
 
     # Never discard a generated answer merely because citation attribution did
     # not meet the conservative matching threshold.
-    return " ".join(rendered), list(grouped.values())
+    return " ".join(rendered), final_citations
 
 
 def attribute_citations(

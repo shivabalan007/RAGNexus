@@ -23,3 +23,16 @@ api_router.include_router(
         orchestration=LazyOrchestrationService(build_orchestration_service),
     )
 )
+
+
+"""
+collects and registers the individual endpoint routers:
+- Health
+- Authentication
+- Workspaces
+- Ingestion
+- Agent approvals
+- Chat
+
+router.py organizes which API endpoints belong to the application.
+"""
