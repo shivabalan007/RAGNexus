@@ -28,3 +28,8 @@ class LazyOrchestrationService:
             if callable(invalidate):
                 return invalidate(*args, **kwargs)
         return None
+
+
+"""
+Full orchestration service is not built imediately. get_service() doesn't exist it invoke the builder then reuse the service for later requests.
+"""

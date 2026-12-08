@@ -1,3 +1,4 @@
+"""Responsible for finding the relevant information from your indexed documents."""
 from __future__ import annotations
 
 from collections import defaultdict
@@ -320,7 +321,7 @@ class RetrievalService:
         sparse_rankings: list[list[tuple[object, float]]] = []
         for candidate_query in queries:
             if retrieval_mode in {"dense", "hybrid"}:
-                vector = self._vector_to_list(self.embed_query(candidate_query))
+                vector = self._vector_to_list(self.embed_query(candidate_query))  # Dense Retrieval
                 if len(vector) != self.embedding_dimension:
                     raise ValueError(f"Expected {self.embedding_dimension}-dimensional embedding, received {len(vector)}")
                 with start_span("ragnexus.retrieval.dense", {"ragnexus.workspace_id": str(workspace_id), "ragnexus.query_index": len(dense_rankings), "ragnexus.candidate_k": candidate_k}):
@@ -335,7 +336,7 @@ class RetrievalService:
                     rows, elapsed = self.sparse.search(
                         db, query=candidate_query, workspace_id=workspace_id, document_ids=document_ids,
                         top_k=candidate_k, metadata_filters=metadata_filters,
-                    )
+                    ) # BM25
                 result.bm25_latency_ms += elapsed
                 sparse_rankings.append(rows)
 
@@ -350,7 +351,7 @@ class RetrievalService:
                         if key not in by_id:
                             by_id[key] = RetrievedChunk(chunk=chunk)
                         item = by_id[key]
-                        rrf_scores[key] += 1.0 / (self.rrf_k + rank)
+                        rrf_scores[key] += 1.0 / (self.rrf_k + rank) #rrf
                         if source == "dense":
                             item.dense_score = float(raw_score) if item.dense_score is None else max(item.dense_score, float(raw_score))
                         else:
@@ -362,7 +363,7 @@ class RetrievalService:
 
         if use_reranker and self.reranker is not None and fused:
             with start_span("ragnexus.retrieval.rerank", {"ragnexus.final_k": final_k, "ragnexus.model": self.reranker.model_name}):
-                result.chunks, result.rerank_latency_ms = self.reranker.rerank(rewritten, fused, top_k=final_k)
+                result.chunks, result.rerank_latency_ms = self.reranker.rerank(rewritten, fused, top_k=final_k)  # Cross-Encoding
         else:
             result.chunks = fused[:final_k]
 

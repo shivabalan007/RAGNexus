@@ -54,7 +54,7 @@ class RAGNexusAPI:
                 detail = payload.get("detail", payload)
             except ValueError:
                 detail = response.text[:500] or response.reason
-            raise APIError(str(detail), response.status_code)
+            raise APIError(self._format_detail(detail), response.status_code)
 
         if response.status_code == 204 or not response.content:
             return None
@@ -62,6 +62,22 @@ class RAGNexusAPI:
             return response.json()
         except ValueError as exc:
             raise APIError("API returned a non-JSON response", response.status_code) from exc
+
+    @staticmethod
+    def _format_detail(detail: Any) -> str:
+        """Turn FastAPI/pydantic validation errors into a readable sentence."""
+        if isinstance(detail, list):
+            messages = []
+            for item in detail:
+                if isinstance(item, dict):
+                    text = str(item.get("msg") or item)
+                    text = text.removeprefix("Value error, ")
+                    location = [str(p) for p in (item.get("loc") or []) if p not in ("body", "query")]
+                    messages.append(f"{location[-1].capitalize()}: {text}" if location else text)
+                else:
+                    messages.append(str(item))
+            return "; ".join(messages) or "Request validation failed"
+        return str(detail)
 
     def health(self):
         return self._request("GET", "/health", timeout=8)

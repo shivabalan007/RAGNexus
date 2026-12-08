@@ -8,6 +8,7 @@ from typing import Any
 from uuid import uuid4
 
 import streamlit as st
+import streamlit.components.v1 as components
 
 from api_client import APIError, RAGNexusAPI
 
@@ -310,6 +311,18 @@ st.markdown(
         .rn-metrics-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     }
 
+    /* Streamlit dims the previous page while a rerun is in flight, which made the
+       login card (and the previous page) linger as a translucent ghost. Keep
+       stale elements fully opaque and instantly replaceable instead. */
+    [data-stale="true"],
+    [data-testid="stAppViewContainer"] [data-stale="true"] {
+        opacity: 1 !important;
+        transition: none !important;
+    }
+    div[data-testid="stChatMessage"] { animation: rn-fade-in .18s ease-out; }
+    @keyframes rn-fade-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+    .rn-signing-in { text-align: center; padding: 28vh 1rem 0 1rem; color: #94a3b8; font-size: 1.05rem; }
+
     #MainMenu, footer {
         visibility: hidden;
     }
@@ -342,6 +355,13 @@ def init_state() -> None:
         "profile_loaded": False,
         "pending_chat_request_id": None,
         "pending_chat_query": None,
+        "inflight_request": None,
+        "auth_notice": None,
+        "auth_prefill_email": "",
+        "history_cache": None,
+        "show_all_messages": False,
+        "scroll_to_bottom": False,
+        "documents_fetched_at": 0.0,
     }
     for key, value in defaults.items():
         if key not in st.session_state:
@@ -375,6 +395,8 @@ def reset_chat() -> None:
     st.session_state.last_chat_meta = None
     st.session_state.pending_chat_request_id = None
     st.session_state.pending_chat_query = None
+    st.session_state.inflight_request = None
+    st.session_state.show_all_messages = False
 
 
 def clear_auth() -> None:
@@ -383,6 +405,7 @@ def clear_auth() -> None:
     st.session_state.workspaces = []
     st.session_state.workspace_id = None
     st.session_state.documents = []
+    st.session_state.history_cache = None
     reset_chat()
 
 
@@ -401,6 +424,55 @@ def refresh_documents() -> None:
     st.session_state.documents = (
         api().documents(workspace_id) if workspace_id else []
     ) or []
+    st.session_state.documents_fetched_at = time.time()
+
+
+HISTORY_TTL_SECONDS = 30
+SIDEBAR_HISTORY_LIMIT = 20
+
+
+def invalidate_history_cache() -> None:
+    st.session_state.history_cache = None
+
+
+def cached_chat_sessions(workspace_id: str, search: str) -> list[dict[str, Any]]:
+    """Sidebar conversation list, cached so ordinary reruns do not hit the API.
+
+    The list was previously fetched on every Streamlit rerun (each click or
+    keystroke), which was a major source of UI lag. It is now refreshed after
+    chat/rename/delete actions or when the short TTL expires.
+    """
+    cache = st.session_state.get("history_cache")
+    key = (str(workspace_id), (search or "").strip())
+    if (
+        cache
+        and cache.get("key") == key
+        and time.time() - cache.get("at", 0) < HISTORY_TTL_SECONDS
+    ):
+        return cache["rows"]
+    rows = api().chat_sessions(workspace_id, search or "", limit=SIDEBAR_HISTORY_LIMIT) or []
+    st.session_state.history_cache = {"key": key, "rows": rows, "at": time.time()}
+    return rows
+
+
+def scroll_chat_to_bottom() -> None:
+    """Bring the newest message into view (ChatGPT-style)."""
+    try:
+        components.html(
+            """
+            <script>
+            const doc = window.parent.document;
+            const main = doc.querySelector('[data-testid="stMain"]')
+                || doc.querySelector('section.main')
+                || doc.querySelector('[data-testid="stAppViewContainer"]');
+            if (main) { main.scrollTo({ top: main.scrollHeight, behavior: "smooth" }); }
+            </script>
+            """,
+            height=0,
+        )
+    except Exception:
+        # Scrolling is cosmetic and must never break the chat.
+        pass
 
 
 def refresh_workspaces() -> None:
@@ -418,53 +490,81 @@ def refresh_workspaces() -> None:
 # Authentication: centered in the MAIN page, never in the sidebar
 # ---------------------------------------------------------------------
 def render_auth_page() -> None:
-    _, center, _ = st.columns([1, 1.2, 1])
-    with center:
-        with st.container(border=True):
-            st.markdown(
-                f"""
-                <span class="rn-auth-marker"></span>
-                <div style="text-align:center; margin:0 auto 1rem auto;">
-                    <img src="{LOGO_SRC}" width="88" height="88"
-                        style="display:inline-block; background:none; border:none; box-shadow:none;
-                                filter: drop-shadow(0 10px 18px rgba(79,70,229,.35));" />
-                </div>
-                <div class="rn-auth-title">RAGNexus</div>
-                <div class="rn-auth-subtitle">
-                    Your private knowledge assistant
-                    <br/>Sign in to access your documents and conversations.
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
+    # Deferred widget-state changes must be applied BEFORE the widgets are
+    # created. This is what actually flips the radio back to "Login" and
+    # pre-fills the email after a successful registration (previously the
+    # radio kept its own state, so the user stayed on a blank Register form).
+    if st.session_state.pop("_switch_to_login", False):
+        st.session_state.auth_mode_selector = "Login"
+        st.session_state.auth_email = st.session_state.get("auth_prefill_email", "")
+        st.session_state.auth_password = ""
+        st.session_state.auth_confirm = ""
 
-            st.session_state.auth_mode = st.radio(
-                "Account",
-                ["Login", "Register"],
-                horizontal=True,
-                label_visibility="collapsed",
-                key="auth_mode_selector",
-            )
-
-            with st.form("main_auth_form", clear_on_submit=False):
-                email = st.text_input("Email address", placeholder="you@example.com")
-                password = st.text_input(
-                    "Password",
-                    type="password",
-                    placeholder="Enter your password",
-                )
-                confirm_password = None
-                if st.session_state.auth_mode == "Register":
-                    confirm_password = st.text_input("Confirm password", type="password", placeholder="Re-enter your password")
-                    st.caption("Use a strong password of at least 12 characters.")
-                submitted = st.form_submit_button(
-                    "Sign in" if st.session_state.auth_mode == "Login"
-                    else "Create account",
-                    type="primary",
-                    use_container_width=True,
+    # Everything lives in one placeholder so it can be removed instantly after
+    # login instead of lingering as a translucent "ghost" during the rerun.
+    slot = st.empty()
+    with slot.container():
+        _, center, _ = st.columns([1, 1.2, 1])
+        with center:
+            with st.container(border=True):
+                st.markdown(
+                    f"""
+                    <span class="rn-auth-marker"></span>
+                    <div style="text-align:center; margin:0 auto 1rem auto;">
+                        <img src="{LOGO_SRC}" width="88" height="88"
+                            style="display:inline-block; background:none; border:none; box-shadow:none;
+                                    filter: drop-shadow(0 10px 18px rgba(79,70,229,.35));" />
+                    </div>
+                    <div class="rn-auth-title">RAGNexus</div>
+                    <div class="rn-auth-subtitle">
+                        Your private knowledge assistant
+                        <br/>Sign in to access your documents and conversations.
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
                 )
 
-            if submitted:
+                st.session_state.auth_mode = st.radio(
+                    "Account",
+                    ["Login", "Register"],
+                    horizontal=True,
+                    label_visibility="collapsed",
+                    key="auth_mode_selector",
+                )
+
+                notice = st.session_state.get("auth_notice")
+                if notice and st.session_state.auth_mode == "Login":
+                    st.success(notice, icon="✅")
+
+                with st.form("main_auth_form", clear_on_submit=False):
+                    email = st.text_input(
+                        "Email address", placeholder="you@example.com", key="auth_email"
+                    )
+                    password = st.text_input(
+                        "Password",
+                        type="password",
+                        placeholder="Enter your password",
+                        key="auth_password",
+                    )
+                    confirm_password = None
+                    if st.session_state.auth_mode == "Register":
+                        confirm_password = st.text_input(
+                            "Confirm password", type="password",
+                            placeholder="Re-enter your password", key="auth_confirm",
+                        )
+                        st.caption("Use a strong password of at least 12 characters.")
+                    submitted = st.form_submit_button(
+                        "Sign in" if st.session_state.auth_mode == "Login"
+                        else "Create account",
+                        type="primary",
+                        use_container_width=True,
+                    )
+
+                if not submitted:
+                    return
+
+                # A new attempt replaces any earlier notice.
+                st.session_state.auth_notice = None
                 email = email.strip()
                 if not email or not password:
                     st.error("Enter both email address and password.")
@@ -475,21 +575,47 @@ def render_auth_page() -> None:
                 if st.session_state.auth_mode == "Register" and password != confirm_password:
                     st.error("Password and confirmation do not match.")
                     return
+
+                is_register = st.session_state.auth_mode == "Register"
                 try:
-                    if st.session_state.auth_mode == "Register":
-                        api().register(email, password)
-                        st.success("Account created. Sign in with your new credentials.")
-                        st.session_state.auth_mode = "Login"
-                        st.rerun()
-                    else:
-                        result = api().login(email, password)
-                        st.session_state.token = result["access_token"]
-                        st.session_state.user = result.get("user") or {"email": email}
-                        refresh_workspaces()
-                        st.session_state.page = "Chat"
-                        st.rerun()
+                    with st.spinner("Creating your account..." if is_register else "Signing in..."):
+                        if is_register:
+                            api().register(email, password)
+                        else:
+                            result = api().login(email, password)
                 except APIError as exc:
                     st.error(str(exc))
+                    return
+
+    if is_register:
+        # Confirm the account was created, then land on the Login tab with the
+        # email already filled in. The notice survives the rerun because it is
+        # kept in session state (a bare st.success() before st.rerun() was
+        # wiped immediately, which is why the page looked blank).
+        st.session_state.auth_notice = (
+            f"Account created for {email}. Enter your password to sign in."
+        )
+        st.session_state.auth_prefill_email = email
+        st.session_state["_switch_to_login"] = True
+        st.rerun()
+
+    st.session_state.token = result["access_token"]
+    st.session_state.user = result.get("user") or {"email": email}
+    # Remove the login card right away, then load the workspace behind a clean
+    # loading screen so the two pages never overlap.
+    slot.empty()
+    loading = st.empty()
+    loading.markdown(
+        '<div class="rn-signing-in">Signing you in and loading your workspace…</div>',
+        unsafe_allow_html=True,
+    )
+    try:
+        refresh_workspaces()
+    except APIError:
+        # The main flow retries and reports workspace errors after login.
+        st.session_state.workspaces = []
+    st.session_state.page = "Chat"
+    st.rerun()
 
 
 # Do not render the sidebar or any backend/health-check control before login.
@@ -533,29 +659,45 @@ with st.sidebar:
         st.caption("RECENT CONVERSATIONS")
         history_query = st.text_input("Search chats", key="history_search", placeholder="Search conversations")
         try:
-            history_rows = api().chat_sessions(st.session_state.workspace_id, history_query, limit=40)
+            history_rows = cached_chat_sessions(st.session_state.workspace_id, history_query)
+            active_chat_id = st.session_state.session_id
+            active_chat_title = ""
             for chat in history_rows:
                 chat_id = str(chat["id"])
                 chat_title = chat.get("title") or "New conversation"
-                hcol, mcol = st.columns([5, 1])
-                with hcol:
-                    if st.button(chat_title[:34], key=f"open_chat_{chat_id}", use_container_width=True):
+                is_active = chat_id == active_chat_id
+                if is_active:
+                    active_chat_title = chat_title
+                label = ("● " if is_active else "") + chat_title[:32]
+                if st.button(label, key=f"open_chat_{chat_id}", use_container_width=True):
+                    if not is_active:
                         st.session_state.session_id = chat_id
                         st.session_state.messages = []
                         st.session_state.last_chat_meta = None
-                        st.session_state.page = "Chat"
+                        st.session_state.pending_chat_request_id = None
+                        st.session_state.pending_chat_query = None
+                        st.session_state.inflight_request = None
+                        st.session_state.show_all_messages = False
+                    st.session_state.page = "Chat"
+                    st.rerun()
+            # One shared rename/delete control for the open chat. This replaces
+            # a popover (with a text box and two buttons) per conversation,
+            # which multiplied the number of widgets rebuilt on every rerun.
+            if active_chat_id:
+                with st.popover("⋯  Manage this chat", use_container_width=True):
+                    new_title = st.text_input(
+                        "Rename", value=active_chat_title, key=f"rename_title_{active_chat_id}"
+                    )
+                    if st.button("Save title", key=f"rename_{active_chat_id}", use_container_width=True):
+                        if new_title.strip():
+                            api().rename_chat_session(active_chat_id, new_title.strip())
+                            invalidate_history_cache()
+                            st.rerun()
+                    if st.button("Delete chat", key=f"delete_chat_{active_chat_id}", use_container_width=True):
+                        api().delete_chat_session(active_chat_id)
+                        invalidate_history_cache()
+                        reset_chat()
                         st.rerun()
-                with mcol:
-                    with st.popover("⋯"):
-                        new_title = st.text_input("Rename", value=chat_title, key=f"rename_title_{chat_id}")
-                        if st.button("Save title", key=f"rename_{chat_id}"):
-                            api().rename_chat_session(chat_id, new_title)
-                            st.rerun()
-                        if st.button("Delete chat", key=f"delete_chat_{chat_id}"):
-                            api().delete_chat_session(chat_id)
-                            if st.session_state.session_id == chat_id:
-                                reset_chat()
-                            st.rerun()
         except APIError as exc:
             st.caption(f"History unavailable: {exc}")
 
@@ -640,18 +782,41 @@ indexed_docs = [
 # ---------------------------------------------------------------------
 # Documents page
 # ---------------------------------------------------------------------
-def render_documents_page() -> None:
-    st.markdown('<div class="rn-section-title">Document library</div>', unsafe_allow_html=True)
-    st.caption(
-        f"{workspace.get('name', 'Workspace')} · Manage files and monitor ingestion"
-    )
+ACTIVE_DOC_STATUSES = ("pending", "processing", "running", "queued")
+DOC_POLL_SECONDS = 3
+DOC_STALE_AFTER_SECONDS = 15
 
-    total = len(documents)
-    indexed = len(indexed_docs)
-    failed = sum(1 for d in documents if d.get("status") == "failed")
-    processing = sum(
-        1 for d in documents if d.get("status") in ("pending", "processing", "running")
-    )
+
+def _doc_is_active(item: dict[str, Any]) -> bool:
+    return str(item.get("status", "")).lower() in ACTIVE_DOC_STATUSES
+
+
+def render_documents_live_panel(polling: bool) -> None:
+    """Metrics + document list.
+
+    Rendered as a Streamlit fragment. While any document is still being
+    ingested the fragment re-runs itself every few seconds, so a document moves
+    from Pending to Processing to Indexed on screen without a manual refresh.
+    Once nothing is active any more it triggers one full rerun so the rest of
+    the app (chat document counts, sidebar) picks up the new state too.
+    """
+    if polling and time.time() - st.session_state.get("documents_fetched_at", 0.0) >= 1.5:
+        try:
+            refresh_documents()
+        except APIError as exc:
+            if exc.status_code == 401:
+                show_api_error(exc)
+            # Transient network errors are ignored; the next tick retries.
+
+    docs = st.session_state.documents or []
+    current_indexed = [
+        d for d in docs
+        if d.get("status") in ("indexed", "completed") and d.get("is_current", True)
+    ]
+    total = len(docs)
+    indexed = len(current_indexed)
+    failed = sum(1 for d in docs if d.get("status") == "failed")
+    processing = sum(1 for d in docs if _doc_is_active(d))
 
     m1, m2, m3, m4 = st.columns(4)
     m1.metric("Total documents", total)
@@ -659,7 +824,86 @@ def render_documents_page() -> None:
     m3.metric("Processing", processing)
     m4.metric("Failed", failed)
 
-    st.divider()
+    header_left, header_right = st.columns([4, 1])
+    with header_left:
+        st.markdown("### Workspace documents")
+        if processing:
+            st.caption(f"⏳ {processing} document(s) being processed · updating automatically")
+    with header_right:
+        if st.button("↻ Refresh", use_container_width=True, key="docs_manual_refresh"):
+            try:
+                refresh_documents()
+            except APIError as exc:
+                show_api_error(exc)
+            st.rerun()
+
+    if not docs:
+        st.info("No documents yet. Upload a file to start building this workspace's knowledge base.")
+        return
+
+    for item in docs:
+        status = str(item.get("status", "unknown")).lower()
+        if status in ("indexed", "completed"):
+            status_label = "🟢 Indexed"
+        elif status == "failed":
+            status_label = "🔴 Failed"
+        elif status in ("processing", "running"):
+            status_label = "🔵 Processing"
+        else:
+            status_label = f"🟡 {status.title()}"
+
+        with st.container(border=True):
+            top_l, top_r = st.columns([4, 1])
+            with top_l:
+                st.markdown(f"**📄 {item.get('filename', 'Unnamed document')}**")
+                st.caption(
+                    f"{status_label} · Version {item.get('version_number', 1)}"
+                )
+            with top_r:
+                if status == "indexed":
+                    st.caption(f"{int(item.get('indexed_chunk_count') or 0):,} chunks")
+                else:
+                    st.caption("Chunks pending")
+            if status == "indexed":
+                embedding_model = item.get("embedding_model") or "Embedding model unavailable"
+                embedding_dimension = item.get("embedding_dimension")
+                dimension_label = f" · {int(embedding_dimension)} dimensions" if embedding_dimension else ""
+                st.caption(f"Embedding · {embedding_model}{dimension_label}")
+            error_message = item.get("error_message") or item.get("failure_reason")
+            if status == "failed" and error_message:
+                st.error(str(error_message))
+            if status != "deleted":
+                with st.popover("Document actions"):
+                    st.warning("Deleting removes this document from retrieval and removes its stored file.")
+                    confirm = st.checkbox("I understand this action cannot be undone", key=f"confirm_delete_doc_{item['id']}")
+                    if st.button("Delete document", key=f"delete_doc_{item['id']}", type="primary", disabled=not confirm):
+                        try:
+                            api().delete_document(st.session_state.workspace_id, str(item["id"]))
+                            refresh_documents()
+                            st.success("Document deleted.")
+                            st.rerun()
+                        except APIError as exc:
+                            show_api_error(exc)
+
+    if polling and processing == 0:
+        # Ingestion finished: stop polling and refresh the whole app once.
+        st.rerun()
+
+
+def render_documents_page() -> None:
+    st.markdown('<div class="rn-section-title">Document library</div>', unsafe_allow_html=True)
+    st.caption(
+        f"{workspace.get('name', 'Workspace')} · Manage files and monitor ingestion"
+    )
+
+    # Opening the page should show current statuses, but avoid an API call on
+    # every rerun: only refresh when the cached list is older than a few seconds.
+    if time.time() - st.session_state.get("documents_fetched_at", 0.0) > DOC_STALE_AFTER_SECONDS:
+        try:
+            refresh_documents()
+        except APIError as exc:
+            show_api_error(exc)
+
     st.markdown("### Add documents")
     st.caption("Supported formats: PDF, TXT, CSV, DOCX and HTML.")
     uploaded_files = st.file_uploader(
@@ -690,62 +934,13 @@ def render_documents_page() -> None:
             show_api_error(exc)
 
     st.divider()
-    header_left, header_right = st.columns([4, 1])
-    with header_left:
-        st.markdown("### Workspace documents")
-    with header_right:
-        if st.button("↻ Refresh", use_container_width=True):
-            try:
-                refresh_documents()
-                st.rerun()
-            except APIError as exc:
-                show_api_error(exc)
 
-    if not documents:
-        st.info("No documents yet. Upload a file to start building this workspace's knowledge base.")
-        return
-
-    for item in documents:
-        status = str(item.get("status", "unknown")).lower()
-        if status in ("indexed", "completed"):
-            status_label = "🟢 Indexed"
-        elif status == "failed":
-            status_label = "🔴 Failed"
-        else:
-            status_label = f"🟡 {status.title()}"
-
-        with st.container(border=True):
-            top_l, top_r = st.columns([4, 1])
-            with top_l:
-                st.markdown(f"**📄 {item.get('filename', 'Unnamed document')}**")
-                st.caption(
-                    f"{status_label} · Version {item.get('version_number', 1)}"
-                )
-            with top_r:
-                if status == "indexed":
-                    st.caption(f"{int(item.get('indexed_chunk_count') or 0):,} chunks")
-                else:
-                    st.caption("Chunks pending")
-            if status == "indexed":
-                embedding_model = item.get("embedding_model") or "Embedding model unavailable"
-                embedding_dimension = item.get("embedding_dimension")
-                dimension_label = f" · {int(embedding_dimension)} dimensions" if embedding_dimension else ""
-                st.caption(f"Embedding · {embedding_model}{dimension_label}")
-            error_message = item.get("error_message") or item.get("failure_reason")
-            if status == "failed" and error_message:
-                st.error(str(error_message))
-            if status != "deleted":
-                with st.popover("Document actions"):
-                    st.warning("Deleting removes this document from retrieval and removes its stored file.")
-                    confirm = st.checkbox("I understand this action cannot be undone", key=f"confirm_delete_doc_{item['id']}")
-                    if st.button("Delete document", key=f"delete_doc_{item['id']}", type="primary", disabled=not confirm):
-                        try:
-                            api().delete_document(workspace_id, str(item["id"]))
-                            refresh_documents()
-                            st.success("Document deleted.")
-                            st.rerun()
-                        except APIError as exc:
-                            show_api_error(exc)
+    # Poll only while something is still being ingested.
+    polling = any(_doc_is_active(d) for d in (st.session_state.documents or []))
+    live_panel = st.fragment(run_every=DOC_POLL_SECONDS if polling else None)(
+        render_documents_live_panel
+    )
+    live_panel(polling)
 
 
 # ---------------------------------------------------------------------
@@ -798,9 +993,13 @@ def load_chat_history(*, force: bool = False) -> None:
                 st.session_state.pending_chat_query = st.session_state.messages[-1]["content"]
 
 
+MAX_VISIBLE_CITATIONS = 3
+
+
 def render_citations(citations: list[dict[str, Any]]) -> None:
     if not citations:
         return
+    citations = citations[:MAX_VISIBLE_CITATIONS]
     with st.expander(f"Sources · {len(citations)}"):
         for cite in citations:
             source_no = cite.get("source_number", "?")
@@ -944,6 +1143,14 @@ def render_message_diagnostics(metadata: dict[str, Any]) -> None:
             )
 
         chunks = diagnostics.get("retrieved_chunks") or []
+        chunks = sorted(
+            chunks, 
+            key=lambda c: (
+                c.get("rerank_score") is None,
+                -(c.get("rerank_score") or 0),
+                -(c.get("rrf_score") or 0),
+            ),
+        )[:3]
         if chunks:
             if diagnostics.get("route") == "web" or diagnostics.get("document_evidence_used") is False:
                 evidence_label = "Retrieved document chunks · not used to generate this web-only answer"
@@ -1031,12 +1238,18 @@ def render_chat_page() -> None:
             "but document-grounded answers require successful ingestion."
         )
 
+    inflight = st.session_state.get("inflight_request")
+    result: dict[str, Any] | None = None
     try:
-        load_chat_history(force=bool(st.session_state.get("pending_chat_request_id")))
+        # While our own request is in flight the local list is authoritative;
+        # reloading from the backend could drop the question we just typed.
+        load_chat_history(
+            force=bool(st.session_state.get("pending_chat_request_id")) and not inflight
+        )
     except APIError as exc:
         show_api_error(exc)
 
-    if not st.session_state.messages:
+    if not st.session_state.messages and not inflight:
         st.markdown(
             """
             <div class="rn-chat-welcome">
@@ -1062,22 +1275,134 @@ def render_chat_page() -> None:
 
     history_area = st.container()
     with history_area:
-        for message in st.session_state.messages:
+        all_messages = st.session_state.messages
+        visible_limit = 30
+        hidden_count = 0 if st.session_state.show_all_messages else max(0, len(all_messages) - visible_limit)
+        if hidden_count:
+            if st.button(f"↑ Show {hidden_count} earlier message(s)", key="show_earlier_messages"):
+                st.session_state.show_all_messages = True
+                st.rerun()
+        for message in all_messages[hidden_count:]:
             with st.chat_message(message["role"]):
                 st.markdown(message["content"])
                 if message["role"] == "assistant":
                     message_meta = message.get("metadata") or {}
                     render_citations(message_meta.get("citations") or [])
-                    if (message_meta.get("diagnostics") or {}).get("citation_validation_status") == "no_supporting_source":
+                    diagnostics_meta = message_meta.get("diagnostics") or {}
+                    if message_meta.get("abstained") and message_meta.get("intent", "knowledge") == "knowledge":
+                        st.info("I couldn't find sufficient supporting evidence in the selected documents.")
+                    elif diagnostics_meta.get("citation_validation_status") == "no_supporting_source":
                         st.warning("The answer was generated, but no retrieved source could be confidently attached as a citation.")
                     render_message_diagnostics(message_meta)
 
+        # The pending answer is rendered directly under the question that was
+        # just asked, below all earlier turns (ChatGPT-style).
+        if inflight:
+            with st.chat_message("assistant"):
+                if inflight.get("pipeline_mode") == "agentic":
+                    wait_label = (
+                        "Searching your documents and the web, then verifying the answer..."
+                        if inflight.get("enable_web_search")
+                        else "Retrieving evidence, grading it and verifying the answer..."
+                    )
+                else:
+                    wait_label = "Searching your documents and preparing an answer..."
+                error: APIError | None = None
+                with st.spinner(wait_label):
+                    try:
+                        result = api().send_message(
+                            inflight["session_id"], inflight["query"],
+                            pipeline_mode=inflight["pipeline_mode"],
+                            enable_web_search=bool(inflight.get("enable_web_search")),
+                            request_id=inflight["request_id"],
+                            timeout=chat_request_timeout(),
+                        )
+                    except APIError as exc:
+                        error = exc
+
+                if error is not None:
+                    request_id = inflight["request_id"]
+                    # Whatever happens next, this request must not be re-sent
+                    # automatically on the following rerun.
+                    st.session_state.inflight_request = None
+                    if error.timed_out:
+                        try:
+                            load_chat_history(force=True)
+                            matching_messages = [
+                                message for message in st.session_state.messages
+                                if (message.get("metadata") or {}).get("client_request_id") == request_id
+                            ]
+                            recovered = any(message["role"] == "assistant" for message in matching_messages)
+                            request_was_persisted = bool(matching_messages)
+                            if recovered:
+                                st.session_state.pending_chat_request_id = None
+                                st.session_state.pending_chat_query = None
+                                st.session_state.scroll_to_bottom = True
+                                st.rerun()
+                            if not request_was_persisted:
+                                st.session_state.pending_chat_request_id = None
+                                st.session_state.pending_chat_query = None
+                                st.error(
+                                    "The request was not recorded by the backend. You can submit the question again."
+                                )
+                            else:
+                                st.warning(
+                                    "The UI stopped waiting, but the backend may still be processing your request. "
+                                    "Your request ID is retained; refresh this conversation later to load the saved answer. "
+                                    "Do not submit the same question again."
+                                )
+                        except APIError:
+                            st.warning(
+                                "The chat request timed out and the history check also failed. "
+                                "Your request ID is retained so the same request is not submitted twice."
+                            )
+                    else:
+                        # A definite failure: unblock the input so the user can retry.
+                        st.session_state.pending_chat_request_id = None
+                        st.session_state.pending_chat_query = None
+                        show_api_error(error)
+
+    if inflight and result is not None:
+        diagnostics_payload = result.get("diagnostics") or {}
+        st.session_state.messages.append({
+            "role": "assistant",
+            "content": result.get("answer") or "The API returned an empty answer.",
+            "metadata": {
+                "citations": (result.get("citations") or [])[:MAX_VISIBLE_CITATIONS],
+                "retrieved_count": result.get("retrieved_count", 0),
+                "latency_ms": result.get("latency_ms", 0),
+                "model": result.get("model"),
+                "prompt_tokens": result.get("prompt_tokens"),
+                "completion_tokens": result.get("completion_tokens"),
+                "retry_count": result.get("retry_count", 0),
+                "diagnostics": diagnostics_payload,
+                "abstained": bool(result.get("abstained")),
+                "intent": diagnostics_payload.get("intent") or "knowledge",
+                "pipeline_mode": diagnostics_payload.get("pipeline_mode") or inflight["pipeline_mode"],
+                "client_request_id": inflight["request_id"],
+            },
+        })
+        st.session_state.last_chat_meta = result
+        st.session_state.pending_chat_request_id = None
+        st.session_state.pending_chat_query = None
+        st.session_state.inflight_request = None
+        st.session_state.scroll_to_bottom = True
+        invalidate_history_cache()  # a new conversation / new ordering in the sidebar
+        st.rerun()
+
     pending_request_id = st.session_state.get("pending_chat_request_id")
-    if pending_request_id:
-        st.info(
-            "A previous request is still pending. RAGNexus is checking the saved conversation "
-            "for its response. Please do not submit the same question again."
-        )
+    if pending_request_id and not st.session_state.get("inflight_request"):
+        banner_col, stop_col = st.columns([5, 1])
+        with banner_col:
+            st.info(
+                "A previous request is still pending. RAGNexus is checking the saved conversation "
+                "for its response. Please do not submit the same question again."
+            )
+        with stop_col:
+            if st.button("Stop waiting", key="stop_waiting_pending", use_container_width=True):
+                st.session_state.pending_chat_request_id = None
+                st.session_state.pending_chat_query = None
+                st.rerun()
 
     query = st.chat_input(
         "Message RAGNexus...",
@@ -1087,84 +1412,30 @@ def render_chat_page() -> None:
         request_id = str(uuid4())
         try:
             session_id = create_session_if_needed()
+        except APIError as exc:
+            show_api_error(exc)
+        else:
+            # Phase 1: record the question and rerun immediately so it appears
+            # under the previous messages at once (welcome screen gone, input
+            # disabled). Phase 2 (above) then shows the spinner right below it.
             st.session_state.pending_chat_request_id = request_id
             st.session_state.pending_chat_query = query
             st.session_state.messages.append(
                 {"role": "user", "content": query, "metadata": {"client_request_id": request_id}}
             )
-            with history_area:
-                with st.chat_message("user"):
-                    st.markdown(query)
-                with st.chat_message("assistant"):
-                    with st.spinner("Searching your documents and preparing an answer..."):
-                        selected_pipeline = st.session_state.get("pipeline_mode", "standard")
-                        result = api().send_message(
-                            session_id, query,
-                            pipeline_mode=selected_pipeline,
-                            enable_web_search=bool(st.session_state.get("enable_web_search", False)),
-                            request_id=request_id,
-                            timeout=chat_request_timeout(),
-                        )
-                    answer = result.get("answer") or "The API returned an empty answer."
-                    st.markdown(answer)
-                    citations = result.get("citations") or []
-                    render_citations(citations)
-                    response_metadata = {
-                        "citations": citations,
-                        "retrieved_count": result.get("retrieved_count", 0),
-                        "latency_ms": result.get("latency_ms", 0),
-                        "model": result.get("model"),
-                        "prompt_tokens": result.get("prompt_tokens"),
-                        "completion_tokens": result.get("completion_tokens"),
-                        "retry_count": result.get("retry_count", 0),
-                        "diagnostics": result.get("diagnostics") or {},
-                        "pipeline_mode": (result.get("diagnostics") or {}).get("pipeline_mode") or selected_pipeline,
-                        "client_request_id": request_id,
-                    }
-                    if result.get("abstained"):
-                        st.info("I couldn't find sufficient supporting evidence in the selected documents.")
-                    elif (result.get("diagnostics") or {}).get("citation_validation_status") == "no_supporting_source":
-                        st.warning("The answer was generated, but no retrieved source could be confidently attached as a citation.")
-                    render_message_diagnostics(response_metadata)
+            st.session_state.inflight_request = {
+                "request_id": request_id,
+                "session_id": session_id,
+                "query": query,
+                "pipeline_mode": st.session_state.get("pipeline_mode", "standard"),
+                "enable_web_search": bool(st.session_state.get("enable_web_search", False)),
+            }
+            st.session_state.scroll_to_bottom = True
+            st.rerun()
 
-            st.session_state.messages.append(
-                {"role": "assistant", "content": answer, "metadata": response_metadata}
-            )
-            st.session_state.last_chat_meta = result
-            st.session_state.pending_chat_request_id = None
-            st.session_state.pending_chat_query = None
-        except APIError as exc:
-            if exc.timed_out:
-                try:
-                    load_chat_history(force=True)
-                    matching_messages = [
-                        message for message in st.session_state.messages
-                        if (message.get("metadata") or {}).get("client_request_id") == request_id
-                    ]
-                    recovered = any(message["role"] == "assistant" for message in matching_messages)
-                    request_was_persisted = bool(matching_messages)
-                    if recovered:
-                        st.success("The backend completed the request. The saved answer has been recovered.")
-                        st.rerun()
-                    if not request_was_persisted:
-                        st.session_state.pending_chat_request_id = None
-                        st.session_state.pending_chat_query = None
-                        st.error(
-                            "The request was not recorded by the backend. You can submit the question again."
-                        )
-                    else:
-                        st.warning(
-                            "The UI stopped waiting, but the backend may still be processing your request. "
-                            "Your request ID is retained; refresh this conversation later to load the saved answer. "
-                            "Do not submit the same question again."
-                        )
-                except APIError:
-                    st.warning(
-                        "The chat request timed out and the history check also failed. "
-                        "Your request ID is retained so the same request is not submitted twice."
-                    )
-            else:
-                show_api_error(exc)
+    if st.session_state.get("scroll_to_bottom") or st.session_state.get("inflight_request"):
+        st.session_state.scroll_to_bottom = False
+        scroll_chat_to_bottom()
 
 
 

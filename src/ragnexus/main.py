@@ -34,3 +34,14 @@ async def root():
         "status": "running",
         "docs": "/docs",
     }
+
+
+"""
+It creates the FastAPI application and configures the application-wide components:
+- Loads application settings.
+- Registers the lifespan handler for startup and shutdown.
+- Adds request-context middleware.
+- Includes the main API router.
+- Registers exception handlers.
+- Exposes the root endpoint.
+"""
