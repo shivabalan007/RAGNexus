@@ -22,8 +22,6 @@ Upload your documents, ask questions, and get **grounded answers with citations*
 
 ## 🎬 Demo
 
-> 📌 **Add your demo video here.** Pick one option:
-
 <!-- OPTION 1: Upload the .mp4 by dragging it into the GitHub editor, then paste the generated link on its own line below -->
 
 <!-- https://github.com/user-attachments/assets/YOUR-VIDEO-ID -->
@@ -37,8 +35,6 @@ https://github.com/user-attachments/assets/b8b1529a-865a-4575-8156-8c60dc827ecb
 -->
 
 <div align="center">
-
-*Video coming soon*
 
 </div>
 
@@ -390,16 +386,6 @@ RAGNexus ships with tooling to measure retrieval and answer quality:
 - Retrieval benchmarks (`scripts/run_retrieval_benchmark.py`)
 - Embedding and reranker comparisons (`scripts/benchmark_embedding_models.py`, `scripts/benchmark_rerankers.py`)
 - End-to-end API evaluation (`scripts/evaluate_ragnexus_api.py`)
-
----
-
-## 🗺️ Roadmap
-
-- [ ] Streaming responses (token by token)
-- [ ] Per-user rate limits and usage dashboard
-- [ ] More loaders (PPTX, Markdown, Notion)
-- [ ] Re-ranking model selection in the UI
-- [ ] Cloud deployment guide (AWS EC2 with Docker Compose)
 
 ---
 
